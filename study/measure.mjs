@@ -78,18 +78,24 @@ const summarizeAllocators = (allocators) => {
 
 export async function memoryDump(session, { raw = null } = {}) {
   const { browser } = session
-  const events = []
-  const off = browser.on("Tracing.dataCollected", (params) => events.push(...params.value))
-  await browser.send("Tracing.start", {
-    transferMode: "ReportEvents",
-    traceConfig: { includedCategories: ["disabled-by-default-memory-infra"], excludedCategories: ["*"] },
-  })
-  const result = await browser.send("Tracing.requestMemoryDump", { levelOfDetail: "detailed" })
-  if (!result.success) throw new Error("memory dump failed")
-  const done = browser.once("Tracing.tracingComplete", 120_000)
-  await browser.send("Tracing.end")
-  await done
-  off()
+  // Chrome now and then answers a dump request with success: false.
+  let events
+  for (let attempt = 1; ; attempt += 1) {
+    events = []
+    const off = browser.on("Tracing.dataCollected", (params) => events.push(...params.value))
+    await browser.send("Tracing.start", {
+      transferMode: "ReportEvents",
+      traceConfig: { includedCategories: ["disabled-by-default-memory-infra"], excludedCategories: ["*"] },
+    })
+    const result = await browser.send("Tracing.requestMemoryDump", { levelOfDetail: "detailed" })
+    const done = browser.once("Tracing.tracingComplete", 120_000)
+    await browser.send("Tracing.end")
+    await done
+    off()
+    if (result.success) break
+    if (attempt === 5) throw new Error("memory dump failed five times")
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+  }
 
   const { processInfo } = await browser.send("SystemInfo.getProcessInfo")
   const types = new Map(processInfo.map((p) => [p.id, p.type]))

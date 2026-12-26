@@ -441,7 +441,8 @@ export interface GitProcess extends EventEmitter {
 
 export type StartGit = (file: string, args: readonly string[], options?: GitSpawnOptions) => GitProcess;
 
-const forksTheServer = !process.versions.bun;
+// Study, tsn only: a compiled executable cannot run `-e` helpers, so git starts from the server as under Bun.
+const forksTheServer = false;
 const stoppedBeforeStart = () => Object.assign(new Error('Git was stopped before it started'), { killed: true });
 
 const gitProcesses = new GitProcessHost();

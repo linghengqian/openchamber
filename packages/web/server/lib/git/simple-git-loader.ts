@@ -11,7 +11,8 @@ const SPAWN_THROUGH_HELPER = `data:text/javascript,${encodeURIComponent(
 globalThis.openchamberGitSpawn = spawnGit;
 
 const routeSimpleGitSpawns = () => {
-  if (process.versions.bun) return null;
+  // Study, tsn only: module.registerHooks is not there, so simple-git spawns git itself.
+  return null;
   return module.registerHooks({
     resolve(specifier, context, nextResolve) {
       if (!CHILD_PROCESS.has(specifier) || !context.parentURL || !SIMPLE_GIT_ENTRY.test(context.parentURL)) {

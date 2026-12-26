@@ -26,7 +26,8 @@ fromParent.on('line', (line) => {
 `;
 
 export const startFilesProcess = (program: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv = {}) => {
-  const child = spawn(titledExecutable(PROCESS_TITLES.files), [...processTitleArgs(PROCESS_TITLES.files), '-e', STOP_WITH_PARENT + program, ...args], {
+  // Study, tsn only: process.execPath is the server itself, so helper programs run on node.
+  const child = spawn('node', [...processTitleArgs(PROCESS_TITLES.files), '-e', STOP_WITH_PARENT + program, ...args], {
     cwd,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '', BUN_OPTIONS: '', ...env },
     stdio: ['pipe', 'pipe', 'ignore'],
