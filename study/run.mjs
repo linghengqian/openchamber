@@ -4,7 +4,8 @@
 //     [--cli <installed cli.js>] [--dist <built ui>] [--opencode <bin>]
 //     [--scale user|small] [--cycles 2] [--idle-seconds 360] [--snapshots]
 //     [--browser-arg "--js-flags=..."] [--label name] [--prepare-only]
-//     [--sampling] [--images] [--raw]
+//     [--sampling] [--images] [--raw] [--giant <steps>] [--giant-cps 600]
+//     [--server-cmd <json array>]
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -14,7 +15,7 @@ import process from "node:process"
 
 import { startStand } from "./stand.mjs"
 import { openBrowser, measure, pageStats, heapSummary, samplingByScript, describe, log } from "./measure.mjs"
-import { makeRepositories, syntheticProviders, cloneSessions, makeScreenshotSession } from "./seed.mjs"
+import { makeRepositories, syntheticProviders, cloneSessions, makeScreenshotSession, screenshotPng } from "./seed.mjs"
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -34,6 +35,13 @@ const scale = SCALES[scaleName]
 const cycles = Number(arg("cycles", "2"))
 const idleSeconds = Number(arg("idle-seconds", "360"))
 const label = arg("label", "baseline")
+const giantPort = Number(arg("giant-port", "4895"))
+// --giant <steps>: one very long turn, watched live, instead of the browsing cycles.
+const giantSteps = Number(arg("giant", "0"))
+const giantRate = Number(arg("giant-cps", "600"))
+const giantModel = `giant-${giantSteps}-${giantRate}`
+// --server-cmd '["bun","entry.ts"]': another way to start the server under test.
+const serverCommand = arg("server-cmd") ? JSON.parse(arg("server-cmd")) : null
 const port = Number(arg("port", "4899"))
 const fixturePort = Number(arg("fixture-port", "4897"))
 mkdirSync(out, { recursive: true })
@@ -49,7 +57,17 @@ const standOptions = (projects) => ({
   port,
   fixturePort,
   projects,
-  extraProviders: scale.providers ? syntheticProviders(fixturePort, scale) : {},
+  extraProviders: {
+    ...(scale.providers ? syntheticProviders(fixturePort, scale) : {}),
+    ...(giantSteps ? { giant: {
+      npm: "@ai-sdk/openai-compatible",
+      name: "Long turn",
+      options: { baseURL: `http://127.0.0.1:${giantPort}/v1`, apiKey: "unused" },
+      models: { [giantModel]: { name: "Long turn", reasoning: true, tool_call: true, attachment: true, modalities: { input: ["text", "image"], output: ["text"] }, limit: { context: 4000000, output: 64000 } } },
+    } } : {}),
+  },
+  serverCommand,
+  extraServers: giantSteps ? [[join(import.meta.dirname, "giant-provider.mjs"), giantPort, join(out, "giant-tools.log")]] : [],
 })
 
 const pool = async (items, size, work) => {
@@ -110,6 +128,86 @@ async function prepare() {
 const results = { label, scale: scaleName, measurements: [], heaps: {}, samples: [], sendErrors: [] }
 const save = () => writeFileSync(join(out, "results.json"), JSON.stringify(results, null, 2))
 
+// One very long turn, watched while it streams, then reopened and left.
+async function giantTurn({ plan, stand, browser, goto, record, heap, sampled, shoot, settledLoad, agentReadFileContent }) {
+  const dir = plan.repos[0]
+  mkdirSync(join(dir, "perf-read"), { recursive: true })
+  mkdirSync(join(dir, "captures"), { recursive: true })
+  for (const name of ["alpha", "beta", "gamma", "delta"]) writeFileSync(join(dir, "perf-read", `${name}.ts`), agentReadFileContent(name))
+  for (let i = 0; i < 3; i += 1) writeFileSync(join(dir, "captures", `shot-${i}.png`), screenshotPng({ bytes: 220 * 1024 }))
+
+  const made = await stand.session(["create", "--dir", dir, "--title", "one very long turn"])
+  await goto(`?session=${made.sessionId}`, 5000)
+  await record("giant-empty", { gc: true })
+  const started = Date.now()
+  let finished = null
+  const turn = stand.session(["send", "--session", made.sessionId, "--dir", dir, "--prompt", "work through the whole list", "--model", `giant/${giantModel}`, "--wait", "--timeout", "2400"], 2_460_000)
+    .then(() => "idle", (error) => String(error).slice(0, 400))
+  turn.then((value) => { finished = value })
+  for (let n = 1; !finished && n < 240; n += 1) {
+    await browser.wait(10_000)
+    const stats = await pageStats(browser)
+    const seconds = Math.round((Date.now() - started) / 1000)
+    results.samples.push({ seconds, heapUsed: stats.jsHeapUsedMB, heapTotal: stats.jsHeapTotalMB, nodes: stats.nodes, elements: stats.elementsInDocument, listeners: stats.listeners })
+    if (n % 6 === 0) await record(`giant-live-${seconds}s`)
+    if (n % 30 === 0) await shoot(`giant-live-${seconds}s`)
+  }
+  results.giant = { seconds: Math.round((Date.now() - started) / 1000), outcome: finished }
+  log("giant turn", results.giant.seconds, "s", finished)
+  await browser.wait(60_000)
+  await shoot("giant-done")
+  await record("giant-done")
+  await record("giant-done", { gc: true })
+  await sampled("giant-done")
+  await heap("giant-done")
+
+  await settledLoad(() => browser.page.send("Page.reload"))
+  await browser.wait(20_000)
+  await shoot("giant-reopened")
+  await record("giant-reopened")
+  await record("giant-reopened", { gc: true })
+  await heap("giant-reopened")
+
+  // The reader opens the folded turn and scrolls through all of it.
+  const opened = await browser.evaluate(`(() => {
+    const shown = [...document.querySelectorAll('[data-transcript]')].find((el) => el.clientHeight > 0)
+    const button = shown?.querySelector('[data-list-row^="fold:"] button')
+    button?.click()
+    return Boolean(button)
+  })()`)
+  await browser.wait(5_000)
+  const scrolled = await browser.evaluate(`(async () => {
+    const el = [...document.querySelectorAll('[data-transcript]')].find((e) => e.clientHeight > 0)
+    if (!el) return null
+    const pause = () => new Promise((r) => setTimeout(r, 60))
+    const started = Date.now()
+    let steps = 0
+    let peakElements = 0
+    const step = async (by) => {
+      el.scrollTop += by
+      steps += 1
+      await pause()
+      peakElements = Math.max(peakElements, document.getElementsByTagName('*').length)
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+      while (el.scrollTop > 0 && Date.now() - started < 240000) await step(-600)
+      while (el.scrollTop + el.clientHeight < el.scrollHeight - 2 && Date.now() - started < 240000) await step(600)
+    }
+    return { steps, peakElements, scrollHeight: el.scrollHeight, seconds: Math.round((Date.now() - started) / 1000) }
+  })()`)
+  results.giant.expanded = { opened, ...scrolled }
+  log("expanded", JSON.stringify(results.giant.expanded))
+  await record("giant-expanded")
+  await record("giant-expanded", { gc: true })
+  await shoot("giant-expanded")
+  await heap("giant-expanded")
+
+  await goto(`?session=${plan.sessions.find((s) => !s.archived && !s.child).id}`, 5000)
+  await browser.wait(30_000)
+  await record("giant-left")
+  await record("giant-left", { gc: true })
+}
+
 async function main() {
   const plan = await prepare()
   if (flag("prepare-only")) return
@@ -117,7 +215,11 @@ async function main() {
   let browser
   try {
     const { settlePage } = await import(pathToFileURL(join(repo, "scripts/perf/scenario.mjs")).href)
+    const { agentReadFileContent } = giantSteps ? await import(pathToFileURL(join(repo, "scripts/perf/fixture-provider.mjs")).href) : {}
     const extraArgs = process.argv.flatMap((value, i) => value === "--browser-arg" ? [process.argv[i + 1]] : [])
+    results.serverCommand = serverCommand
+    results.readyMs = stand.readyMs
+    log("server ready in", stand.readyMs, "ms")
     browser = await openBrowser({ repo, extraArgs })
     results.browser = browser.version
     results.browserArgs = extraArgs
@@ -138,8 +240,9 @@ async function main() {
     }
     const record = async (name, options) => {
       const m = await measure(browser, name, options)
+      m.server = stand.serverMemory()
       results.measurements.push(m)
-      log(describe(m))
+      log(describe(m), `| server PSS ${m.server.server?.pssMB} private ${m.server.server?.privateMB} peak ${m.server.server?.peakRssMB} cpu ${m.server.server?.cpuSeconds}s`)
       save()
       return m
     }
@@ -174,6 +277,11 @@ async function main() {
     await record("cold", { gc: true })
     await sampled("cold")
     await heap("cold")
+
+    if (giantSteps) {
+      await giantTurn({ plan, stand, browser, goto, record, heap, sampled, shoot, settledLoad, agentReadFileContent })
+      return
+    }
 
     const active = plan.sessions.filter((s) => !s.archived && !s.child)
     const visit = active.filter((_, i) => i % Math.max(1, Math.floor(active.length / 45)) === 0).slice(0, 40)

@@ -1,0 +1,62 @@
+name: web long turn study
+
+# One very long agent turn, watched while it streams, then reopened and read
+# from top to bottom (study/run.mjs --giant). Lives only on study branches of a
+# fork.
+on:
+  push:
+    branches: ['study/long-turn']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: turn-300, scale: small, steps: 300, args: '' }
+          - { name: turn-600, scale: small, steps: 600, args: '' }
+          - { name: turn-1200, scale: small, steps: 1200, args: '' }
+          - { name: turn-300-user-scale, scale: user, steps: 300, args: '' }
+          - { name: turn-600-attribution, scale: small, steps: 600, args: '--snapshots --sampling --raw' }
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - name: Install OpenCode and xvfb
+        run: |
+          npm install -g @opencode/cli@2.6.7
+          opencode --version
+          command -v xvfb-run || sudo apt-get install -y xvfb
+          google-chrome --version
+      - name: Measure
+        run: |
+          xvfb-run -a --server-args="-screen 0 1920x1200x24" node study/run.mjs \
+            --repo "$PWD" --dist "$PWD/packages/web/dist" --opencode "$(command -v opencode)" \
+            --out "$RUNNER_TEMP/out" --scale ${{ matrix.scale }} --label ${{ matrix.name }} \
+            --giant ${{ matrix.steps }} --giant-cps 1200 ${{ matrix.args }}
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p upload
+          cp "$RUNNER_TEMP"/out/*.json "$RUNNER_TEMP"/out/*.png "$RUNNER_TEMP"/out/giant-tools.log upload/ 2>/dev/null || true
+          cp "$RUNNER_TEMP"/out/stand/server.log upload/ 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: turn-${{ matrix.name }}
+          path: upload
