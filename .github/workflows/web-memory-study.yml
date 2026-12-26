@@ -24,7 +24,11 @@ jobs:
           - { name: small, build: build:web, scale: small, args: '', browser: '' }
           - { name: user-desktop-flags, build: build:web, scale: user, args: '', browser: '--js-flags=--max-semi-space-size=4 --heap-growing-percent=50' }
           - { name: user-attribution, build: build:web, scale: user, args: '--snapshots --sampling', browser: '' }
+          - { name: user-images, build: build:web, scale: user, args: '--images', browser: '' }
           - { name: user-diag, build: build:web:diag, scale: user, args: '--snapshots --sampling', browser: '' }
+          # Ablation: identical model and agent catalogs shared between directories.
+          - { name: user-shared, build: build:web, scale: user, args: '', browser: '', patch: shared-catalogs }
+          - { name: user-shared-attribution, build: build:web, scale: user, args: '--snapshots --sampling', browser: '', patch: shared-catalogs }
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
@@ -33,6 +37,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
+      - name: Apply the ablation
+        if: matrix.patch
+        run: git apply study/ablations/${{ matrix.patch }}.patch
       - run: bun install --frozen-lockfile
       - run: bun run ${{ matrix.build }}
       - name: Install OpenCode and xvfb

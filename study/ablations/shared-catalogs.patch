@@ -1,0 +1,37 @@
+diff --git a/packages/ui/src/stores/config/agents.ts b/packages/ui/src/stores/config/agents.ts
+index 5e955d2..8063d1b 100644
+--- a/packages/ui/src/stores/config/agents.ts
++++ b/packages/ui/src/stores/config/agents.ts
+@@ -134,7 +134,12 @@ export const createAgentCatalog: ConfigSlice<'loadAgents'> = (set, get) => ({
+                 if (!defaultsLoaded && !get().settingsDefaultsLoaded) {
+                     throw new Error('Session defaults are not available yet');
+                 }
+-                const safeAgents = await withAgentBuiltInFlags(Array.isArray(agents) ? agents : [], previousAgents, configDirectoryPath);
++                const loadedAgents = await withAgentBuiltInFlags(Array.isArray(agents) ? agents : [], previousAgents, configDirectoryPath);
++                // Ablation: one copy of an identical agent list, shared between directories.
++                const loadedText = JSON.stringify(loadedAgents);
++                const safeAgents = Object.values(get().directoryScoped)
++                    .map((snapshot) => snapshot.agents)
++                    .find((list) => list.length === loadedAgents.length && JSON.stringify(list) === loadedText) ?? loadedAgents;
+                 if (!isCurrentAgentLoad()) return false;
+                 const latestSyncedOpencodeConfig = readScopedConfig();
+                 const hasLatestSyncedOpencodeConfig = latestSyncedOpencodeConfig !== undefined;
+diff --git a/packages/ui/src/stores/config/providers.ts b/packages/ui/src/stores/config/providers.ts
+index cbaf455..5d9d7ff 100644
+--- a/packages/ui/src/stores/config/providers.ts
++++ b/packages/ui/src/stores/config/providers.ts
+@@ -217,9 +217,13 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
+                         ? state
+                         : { settingsOnlyProviders: { ...state.settingsOnlyProviders, [directoryKey]: settingsOnlyProviders } };
+                 });
++                // Ablation: one copy of an identical catalog, shared between directories.
++                const shared = Object.values(get().directoryScoped)
++                    .map((snapshot) => snapshot.providers)
++                    .find((list) => list.length > 0 && isSameProviderCatalog(list, processedProviders));
+                 const nextProviders = isSameProviderCatalog(previousProviders, processedProviders)
+                     ? previousProviders
+-                    : processedProviders;
++                    : shared ?? processedProviders;
+                 const nextDefaults = isSameDefaults(previousDefaults, defaults) ? previousDefaults : defaults;
+                 set((state) => {
+                     if (!isCurrentProviderLoad()) return state;

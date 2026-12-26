@@ -4,7 +4,7 @@
 //     [--cli <installed cli.js>] [--dist <built ui>] [--opencode <bin>]
 //     [--scale user|small] [--cycles 2] [--idle-seconds 360] [--snapshots]
 //     [--browser-arg "--js-flags=..."] [--label name] [--prepare-only]
-//     [--sampling]
+//     [--sampling] [--images]
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -14,7 +14,7 @@ import process from "node:process"
 
 import { startStand } from "./stand.mjs"
 import { openBrowser, measure, pageStats, heapSummary, samplingByScript, describe, log } from "./measure.mjs"
-import { makeRepositories, syntheticProviders, cloneSessions } from "./seed.mjs"
+import { makeRepositories, syntheticProviders, cloneSessions, makeScreenshotSession } from "./seed.mjs"
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -87,6 +87,7 @@ async function prepare() {
     await template("agent", 0.25, ["perf/agent-20tools-20000cps", "perf/stream-20000cps"])
     await template("code", 0.15, ["perf/code-20000cps", "perf/unicode-20000cps", "perf/code-20000cps"])
     await template("reads", 0.12, ["perf/agent-20reads-20000cps"])
+    await template("shots", 0, ["perf/agent-40tools-20000cps"])
     await template("long", 0.08, Array.from({ length: 24 }, (_, i) => ["perf/stream-20000cps", "perf/code-20000cps", "perf/agent-20tools-20000cps"][i % 3]))
   } finally {
     await stand.stop()
@@ -99,12 +100,14 @@ async function prepare() {
   log("cloning", scale.sessions, "sessions")
   const cloned = cloneSessions(dbPath, { templates, repos, projectIds, sessions: scale.sessions, children: scale.children, archived: scale.archived, inWork: scale.inWork })
   log("cloned", cloned.sessions.length, "sessions,", cloned.messageCount, "messages")
-  const plan = { scale: scaleName, repos: repos.map((r) => r.dir), worktrees: repos.flatMap((r) => r.worktrees).length, templates, sessions: cloned.sessions, messageCount: cloned.messageCount }
+  const screenshots = makeScreenshotSession(dbPath, { templateId: templates.find((t) => t.name === "shots").id, projectId: projectIds[0], directory: repos[0].dir })
+  log("screenshot session", screenshots.images, "images", screenshots.imageMB, "MB")
+  const plan = { screenshots, scale: scaleName, repos: repos.map((r) => r.dir), worktrees: repos.flatMap((r) => r.worktrees).length, templates, sessions: cloned.sessions, messageCount: cloned.messageCount }
   writeFileSync(planFile, JSON.stringify(plan))
   return plan
 }
 
-const results = { label, scale: scaleName, measurements: [], heaps: {}, samples: [] }
+const results = { label, scale: scaleName, measurements: [], heaps: {}, samples: [], sendErrors: [] }
 const save = () => writeFileSync(join(out, "results.json"), JSON.stringify(results, null, 2))
 
 async function main() {
@@ -181,8 +184,14 @@ async function main() {
       log(`cycle ${cycle}: streaming`)
       const streaming = [visit[0], ...active.slice(20 * cycle, 20 * cycle + 4)]
       await goto(`?session=${streaming[0].id}`, 3000)
+      const sends = []
       for (let round = 0; round < 2; round += 1) {
-        await Promise.all(streaming.map((s) => stand.session(["send", "--session", s.id, "--dir", s.directory, "--prompt", "continue with the next step", "--model", "perf/agent-20tools-300cps"])))
+        // --wait lifts the CLI's 4 s request timeout, which a loaded server
+        // misses; the turns are still observed while they run.
+        for (const s of streaming) {
+          sends.push(stand.session(["send", "--session", s.id, "--dir", s.directory, "--prompt", "continue with the next step", "--model", "perf/agent-20tools-300cps", "--wait", "--timeout", "600"], 660_000)
+            .catch((error) => { results.sendErrors.push(String(error).slice(0, 300)); log("send failed", String(error).slice(0, 200)) }))
+        }
         for (let i = 0; i < 9; i += 1) {
           await browser.wait(10_000)
           const stats = await pageStats(browser)
@@ -190,6 +199,7 @@ async function main() {
           if (round === 0 && i === 3) await record(`c${cycle}-streaming`)
         }
       }
+      await Promise.all(sends)
       await shoot(`c${cycle}-streamed`)
       await browser.wait(20_000)
       await record(`c${cycle}-after-stream`)
@@ -203,6 +213,24 @@ async function main() {
       await shoot(`c${cycle}-settings`)
       await goto(`?session=${streaming[0].id}&tab=chat`, 5000)
       await record(`c${cycle}-panels`)
+    }
+
+    if (flag("images")) {
+      await goto(`?session=${plan.screenshots.id}`, 8000)
+      await record("images-opened")
+      // Scroll the transcript to the top so every screenshot gets painted once.
+      const { width, height } = await browser.evaluate("({ width: innerWidth, height: innerHeight })")
+      for (let i = 0; i < 160; i += 1) {
+        await browser.page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(width * 0.45), y: Math.round(height * 0.5), deltaX: 0, deltaY: -900 })
+        await browser.wait(250)
+      }
+      await browser.wait(5000)
+      await shoot("80-images-top")
+      await record("images-scrolled")
+      await goto(`?session=${plan.sessions.find((s) => !s.archived && !s.child).id}`, 5000)
+      await browser.wait(30_000)
+      await record("images-left")
+      await record("images-left", { gc: true })
     }
 
     await heap("after-use")

@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { randomBytes } from "node:crypto"
+import { crc32, deflateSync } from "node:zlib"
 
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=perf", "-c", "user.email=perf@example.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe" })
 
@@ -166,4 +167,71 @@ export function cloneSessions(dbPath, { templates, repos, projectIds, sessions, 
   db.exec("COMMIT")
   db.close()
   return { sessions: made, messageCount }
+}
+
+// A screenshot-like PNG: flat background with enough noisy rows that the file
+// is about `bytes` long, at a real screen resolution once decoded.
+export function screenshotPng({ width = 1600, height = 900, bytes = 400 * 1024 } = {}) {
+  const noisyRows = Math.min(height, Math.round(bytes / (width * 3)))
+  const raw = Buffer.alloc((width * 3 + 1) * height, 0xf4)
+  for (let y = 0; y < height; y += 1) {
+    const start = y * (width * 3 + 1)
+    raw[start] = 0
+    if (y < noisyRows) randomBytes(width * 3).copy(raw, start + 1)
+  }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    const out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length, 0)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc32(body), body.length + 4)
+    return out
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2, 0, 0, 0], 8)
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))])
+}
+
+// Copies one agent session and makes every tool call return a screenshot, as a
+// session that drives a browser does.
+export function makeScreenshotSession(dbPath, { templateId, projectId, directory }) {
+  const db = new DatabaseSync(dbPath)
+  db.exec("PRAGMA busy_timeout=20000")
+  const row = db.prepare("select * from session_v2 where id = ?").get(templateId)
+  const messages = db.prepare("select * from session_message where session_id = ? order by seq").all(templateId)
+  const parts = db.prepare("select * from session_part where session_id = ?").all(templateId)
+  const sequence = db.prepare("select * from event_sequence where aggregate_id = ?").get(templateId)
+  const created = Date.now() - 3600_000
+  const id = sessionId(created)
+  let images = 0
+  let imageBytes = 0
+  db.exec("BEGIN")
+  inserter(db, "session_v2")({ ...row, id, project_id: projectId, directory, slug: "screenshots", title: "Screenshot heavy session", time_created: created, time_updated: Date.now() })
+  const ids = new Map()
+  const insertMessage = inserter(db, "session_message")
+  for (const message of messages) {
+    const next = messageId(created + Number(message.seq))
+    ids.set(message.id, next)
+    insertMessage({ ...message, id: next, session_id: id })
+  }
+  const insertPart = inserter(db, "session_part")
+  for (const part of parts) {
+    let data = part.data
+    if (part.type === "tool") {
+      const value = JSON.parse(data)
+      const uri = `data:image/png;base64,${screenshotPng().toString("base64")}`
+      images += 1
+      imageBytes += uri.length
+      value.name = "read"
+      value.state = { ...value.state, input: { path: `capture-${images}.png` }, content: [{ type: "text", text: "Image captured" }, { type: "file", uri, mime: "image/png", name: `capture-${images}.png` }] }
+      data = JSON.stringify(value)
+    }
+    insertPart({ ...part, data, message_id: ids.get(part.message_id), session_id: id })
+  }
+  if (sequence) inserter(db, "event_sequence")({ ...sequence, aggregate_id: id })
+  db.exec("COMMIT")
+  db.close()
+  return { id, directory, images, imageMB: Math.round(imageBytes / 1048576) }
 }
