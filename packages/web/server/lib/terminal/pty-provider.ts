@@ -57,7 +57,8 @@ function requireLocalPtyBuild(loadBinding: LoadBinding) {
 }
 
 async function importTerminalPty(name: TerminalBackend): Promise<TerminalPtyModule> {
-  if (name === 'bun-pty') return import('bun-pty');
+  // Study, tsn only: there is no Bun, and tsn rejects an import that is not in the program.
+  if (name === 'bun-pty') throw new Error('bun-pty needs Bun');
   if (process.platform === 'win32') return require('./conpty/loader.cjs').loadWindowsPty();
   return import('node-pty');
 }

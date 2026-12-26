@@ -1,0 +1,68 @@
+name: server tsn study
+
+# Build the web server with tsn (an ahead-of-time TypeScript compiler) and start
+# it. Lives only on study branches of a fork.
+on:
+  push:
+    branches: ['study/server-tsn']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  TSN_NO_TELEMETRY: '1'
+  DO_NOT_TRACK: '1'
+  TSN: v0.7.0
+
+jobs:
+  tsn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/account-core build && bun run --cwd packages/sdk build
+      - name: Get tsn and check its checksum
+        run: |
+          mkdir -p "$RUNNER_TEMP/tsn" && cd "$RUNNER_TEMP/tsn"
+          curl -fsSLO "https://github.com/typenoon/tsn/releases/download/$TSN/tsn-linux-x86_64.tar.gz"
+          curl -fsSLO "https://github.com/typenoon/tsn/releases/download/$TSN/SHA256SUMS.txt"
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+          tar xzf tsn-linux-x86_64.tar.gz
+      - name: Build
+        run: |
+          set +e
+          tsn=$(find "$RUNNER_TEMP/tsn" -maxdepth 3 -type f -name tsn -perm -u+x | head -1)
+          mkdir -p upload study-out
+          timeout 1800 /usr/bin/time -v "$tsn" build study/tsconfig.tsn.json -o study-out/server-tsn > upload/tsn-build.txt 2>&1; echo "build exit $?"
+          grep -E -A12 "^error" upload/tsn-build.txt | head -c 6000
+          grep -E "Elapsed|Maximum resident" upload/tsn-build.txt
+          ls -l study-out/
+          exit 0
+      - name: Start it
+        run: |
+          set +e
+          [ -x study-out/server-tsn ] || { echo "no binary"; exit 0; }
+          npm install -g @opencode/cli@2.6.7
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/project" && git -C "$RUNNER_TEMP/project" init -q
+          HOME="$RUNNER_TEMP/home" STUDY_WEB_ROOT="$PWD/packages/web" OPENCODE_BINARY="$(command -v opencode)" \
+            timeout 60 study-out/server-tsn --port 4899 > upload/tsn-run.log 2>&1 &
+          sleep 25
+          curl -sS -m 5 http://127.0.0.1:4899/health | head -c 400; echo
+          curl -sS -m 15 -w ' [%{http_code}]\n' "http://127.0.0.1:4899/api/session?limit=1&directory=$RUNNER_TEMP/project" | head -c 300; echo
+          pid=$(pgrep -f 'server-ts[n] --port' | head -1); [ -n "$pid" ] && grep -E '^(VmRSS|VmHWM)' /proc/$pid/status
+          tail -c 5000 upload/tsn-run.log
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: server-tsn
+          path: upload
