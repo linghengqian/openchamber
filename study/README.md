@@ -20,3 +20,25 @@ those runs are inflated by the profiler).
 - `.github/workflows/web-memory-study.yml` is how the numbers were produced:
   https://github.com/linghengqian/openchamber/actions/runs/51926627007
   (artifacts expire after 90 days).
+
+## The server, started in different ways
+
+`--server-cmd` starts the web server some other way than `openchamber serve`.
+`.github/workflows/server-aot-study.yml` runs the same session with Node, Node
+with memory flags, Bun and a `bun compile` build.
+
+- `server-entry.ts` is the entry for Bun and `bun compile`; `assets.txt` lists
+  the files the server reads by path. A compiled executable is told where the
+  package is through `STUDY_WEB_ROOT`, the one change to server code
+  (`packages/web/server/lib/web-package-paths.ts`).
+- `python3 -I study/server-table.py <artifact directory>` averages the runs of a
+  downloaded workflow run.
+
+By hand, with Bun 1.5 (`serve` runs on the built package, so build it first):
+
+```bash
+bun run build:web
+bun compile study/server-entry.ts $(cat study/assets.txt) --outfile /tmp/server
+node study/run.mjs --repo "$PWD" --dist "$PWD/packages/web/dist" --cli "$PWD/packages/web/build/bin/cli.js" \
+  --out /tmp/mem --scale small --server-cmd "[\"env\",\"STUDY_WEB_ROOT=$PWD/packages/web\",\"/tmp/server\"]"
+```
