@@ -1,0 +1,101 @@
+name: opencode aot study
+
+# The OpenCode server under the same scripted sessions (study/run.mjs), from the
+# release, from source as released, and from source compiled ahead of time.
+# Lives only on study branches of a fork.
+on:
+  push:
+    branches: ['study/opencode-aot']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  OPENCODE_TAG: v2.6.7
+
+jobs:
+  measure:
+    name: ${{ matrix.variant }} ${{ matrix.scenario }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release, source, source-aot]
+        scenario: [browse, long-turn]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.variant != 'release'
+        with:
+          repository: anomalyco/opencode
+          ref: ${{ env.OPENCODE_TAG }}
+          path: oc
+          persist-credentials: false
+      - name: Build OpenCode
+        if: matrix.variant != 'release'
+        env:
+          VARIANT: ${{ matrix.variant }}
+          OPENCODE_CHANNEL: latest
+          OPENCODE_VERSION: 2.6.7
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd oc
+          bun install
+          if [ "$VARIANT" = source-aot ]; then
+            python3 - <<'PY'
+          p = 'packages/cli/script/build.ts'
+          s = open(p).read()
+          old_bytecode = '    bytecode: true,\n'
+          old_compile = '    compile: {\n      autoloadBunfig: false,\n'
+          assert s.count(old_bytecode) == 1 and s.count(old_compile) == 1
+          s = s.replace(old_bytecode, '').replace(old_compile, '    compile: {\n      aot: true,\n      aotAllowCodeFromDisk: true,\n      autoloadBunfig: false,\n')
+          open(p, 'w').write(s)
+          PY
+            git diff --stat
+          fi
+          cd packages/cli
+          /usr/bin/time -v bun run script/build.ts --single --skip-web-ui > "$RUNNER_TEMP/oc-build.log" 2>&1 || { tail -c 8000 "$RUNNER_TEMP/oc-build.log"; exit 1; }
+          grep -E "^warn|^error|compile|check|bundle|Elapsed|Maximum resident" "$RUNNER_TEMP/oc-build.log" | grep -vE "^warn" | head -20
+          ls -l dist/cli-linux-x64/bin/
+      - name: Install xvfb and pick the binary
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          if [ "$VARIANT" = release ]; then
+            npm install -g @opencode/cli@2.6.7
+            echo "OPENCODE=$(command -v opencode)" >> "$GITHUB_ENV"
+          else
+            echo "OPENCODE=$PWD/oc/packages/cli/dist/cli-linux-x64/bin/opencode" >> "$GITHUB_ENV"
+          fi
+          command -v xvfb-run || sudo apt-get install -y xvfb
+      - name: Measure
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          "$OPENCODE" --version
+          if [ "$SCENARIO" = long-turn ]; then extra='--giant 600 --giant-cps 1200'; else extra='--cycles 1 --idle-seconds 60'; fi
+          xvfb-run -a --server-args="-screen 0 1920x1200x24" node study/run.mjs \
+            --repo "$PWD" --dist "$PWD/packages/web/dist" --cli "$PWD/packages/web/build/bin/cli.js" \
+            --opencode "$OPENCODE" --out "$RUNNER_TEMP/out" --scale small --label ${{ matrix.variant }} $extra
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p upload
+          cp "$RUNNER_TEMP"/out/*.json "$RUNNER_TEMP"/out/*.png upload/ 2>/dev/null || true
+          cp "$RUNNER_TEMP"/out/stand/server.log "$RUNNER_TEMP"/oc-build.log upload/ 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: opencode-${{ matrix.variant }}-${{ matrix.scenario }}
+          path: upload
