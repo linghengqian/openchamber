@@ -20,3 +20,11 @@ those runs are inflated by the profiler).
 - `.github/workflows/web-memory-study.yml` is how the numbers were produced:
   https://github.com/linghengqian/openchamber/actions/runs/51926627007
   (artifacts expire after 90 days).
+
+## One very long turn
+
+`run.mjs --giant <steps>` makes a session with a single turn of that many tool
+calls (`giant-provider.mjs` stands in for the model) and reads memory while it
+streams, after it ends, after reopening and with all steps expanded.
+`.github/workflows/long-turn-study.yml` runs it at several sizes, and
+`python3 -I study/turn-sum.py <results.json>...` prints the renderer numbers.
