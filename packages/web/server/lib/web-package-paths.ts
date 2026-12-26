@@ -22,8 +22,10 @@ const isMissingFileError = (cause: unknown): cause is NodeJS.ErrnoException =>
   cause !== null && typeof cause === 'object' && 'code' in cause
   && (cause.code === 'ENOENT' || cause.code === 'ENOTDIR');
 
-export function getWebPackagePaths(moduleUrl: string | URL = import.meta.url) {
-  const start = path.dirname(fileURLToPath(moduleUrl));
+export function getWebPackagePaths(moduleUrl?: string | URL) {
+  // Study only: a compiled executable lives in $bunfs, so it is told where the package is.
+  const start = (moduleUrl === undefined ? process.env.STUDY_WEB_ROOT : undefined)
+    ?? path.dirname(fileURLToPath(moduleUrl ?? import.meta.url));
   const cached = pathsByDirectory.get(start);
   if (cached) return cached;
 
@@ -49,7 +51,7 @@ export function getWebPackagePaths(moduleUrl: string | URL = import.meta.url) {
     }
     const parent = path.dirname(directory);
     if (parent === directory) {
-      throw new Error(`Could not find @openchamber/web package.json above ${fileURLToPath(moduleUrl)}`);
+      throw new Error(`Could not find @openchamber/web package.json above ${start}`);
     }
     directory = parent;
   }

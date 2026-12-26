@@ -1,0 +1,6 @@
+{
+  "extends": "../packages/web/tsconfig.server.json",
+  "compilerOptions": { "noEmit": true, "rootDir": ".." },
+  "files": ["server-entry-tsn.ts"],
+  "include": []
+}

@@ -36,6 +36,13 @@ const descendants = (root) => {
   return out
 }
 
+// The program's file name and the start of its arguments; long install paths
+// would otherwise push the arguments out of a shortened command line.
+function commandLine(pid) {
+  const [program = "", ...args] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean)
+  return { program: program.split("/").pop(), cmd: args.join(" ").slice(0, 120) }
+}
+
 // Memory and CPU of one process, from /proc.
 export function processMemory(pid) {
   try {
@@ -47,7 +54,7 @@ export function processMemory(pid) {
     const mb = (value) => Math.round(value / 102.4) / 10
     return {
       pid,
-      cmd: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim().slice(0, 120),
+      ...commandLine(pid),
       rssMB: mb(kb("Rss")),
       pssMB: mb(kb("Pss")),
       privateMB: mb(kb("Private_Clean") + kb("Private_Dirty")),
