@@ -82,6 +82,10 @@ export async function startStand({ repo, cli, dist, root, port, fixturePort, ope
     autoupdate: false,
     share: "disabled",
   }
+  // A catalog of a few hundred models is larger than one environment variable
+  // may be (128 KB), so it goes into the stand's global OpenCode config.
+  mkdirSync(join(home, ".config/opencode"), { recursive: true })
+  writeFileSync(join(home, ".config/opencode/opencode.json"), JSON.stringify(config))
   const env = {
     HOME: home,
     USER: process.env.USER ?? "perf",
@@ -94,7 +98,6 @@ export async function startStand({ repo, cli, dist, root, port, fixturePort, ope
     OPENCHAMBER_UI_PASSWORD: " ",
     OPENCHAMBER_DATA_DIR: data,
     OPENCHAMBER_SKIP_ONBOARDING: "1",
-    OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
     ...(dist ? { OPENCHAMBER_DIST_DIR: dist } : {}),
     ...(opencode ? { OPENCODE_BINARY: opencode } : {}),
     ...extraEnv,

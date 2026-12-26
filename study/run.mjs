@@ -206,6 +206,11 @@ async function main() {
     }
 
     await heap("after-use")
+    // The reporter's screen: the new-session draft, with no session open.
+    await browser.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true }))`)
+    await browser.wait(8000)
+    await shoot("90-draft")
+    await record("draft")
     log("idle", idleSeconds, "s")
     await browser.wait(idleSeconds * 1000)
     await record("after-idle")
