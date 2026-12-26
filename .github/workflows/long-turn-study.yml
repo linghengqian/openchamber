@@ -20,11 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: turn-600, scale: small, steps: 600, args: '' }
-          - { name: turn-1200, scale: small, steps: 1200, args: '' }
-          - { name: turn-2400, scale: small, steps: 2400, args: '' }
+          # Only the Edge group for now; the Chrome sizes are done (run 51979575258).
           - { name: turn-600-edge, scale: small, steps: 600, args: '--chrome /usr/bin/microsoft-edge' }
-          - { name: turn-600-user-scale, scale: user, steps: 600, args: '' }
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
@@ -43,12 +40,30 @@ jobs:
           opencode --version
           command -v xvfb-run || sudo apt-get install -y xvfb
           google-chrome --version
+      - name: Probe Edge with and without its sandbox
+        run: |
+          set +e
+          microsoft-edge --version
+          works=''
+          for sandbox in '' --no-sandbox; do
+            echo "== ${sandbox:-with sandbox}"
+            timeout 25 xvfb-run -a /usr/bin/microsoft-edge $sandbox --remote-debugging-port=9333 \
+              --user-data-dir="$(mktemp -d)" --no-first-run --no-default-browser-check about:blank > probe.log 2>&1 &
+            sleep 12
+            if curl -sS -m 3 http://127.0.0.1:9333/json/version > version.json; then
+              head -c 300 version.json; echo; works="${works:-${sandbox:-sandboxed}}"
+            fi
+            pkill -f 'remote-debugging-port=933[3]'; wait
+            head -c 1500 probe.log; echo
+          done
+          echo "starts first with: ${works:-neither}"
+          [ "$works" = sandboxed ] || echo "EDGE_ARGS=--browser-arg --no-sandbox" >> "$GITHUB_ENV"
       - name: Measure
         run: |
           xvfb-run -a --server-args="-screen 0 1920x1200x24" node study/run.mjs \
             --repo "$PWD" --dist "$PWD/packages/web/dist" --opencode "$(command -v opencode)" \
             --out "$RUNNER_TEMP/out" --scale ${{ matrix.scale }} --label ${{ matrix.name }} \
-            --giant ${{ matrix.steps }} --giant-cps 1200 ${{ matrix.args }}
+            --giant ${{ matrix.steps }} --giant-cps 1200 ${{ matrix.args }} $EDGE_ARGS
       - name: Collect
         if: always()
         run: |
