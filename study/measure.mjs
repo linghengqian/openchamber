@@ -29,8 +29,8 @@ export async function openBrowser({ repo, chrome, width = 1600, height = 900, dp
   await browser.connect()
   const page = new cdp.CdpClient(target.webSocketDebuggerUrl)
   await page.connect()
+  // No Runtime.enable: the inspector would keep every object the page logs.
   await page.send("Page.enable")
-  await page.send("Runtime.enable")
   await page.send("Performance.enable")
   const close = async () => {
     page.close()

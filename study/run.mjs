@@ -4,7 +4,7 @@
 //     [--cli <installed cli.js>] [--dist <built ui>] [--opencode <bin>]
 //     [--scale user|small] [--cycles 2] [--idle-seconds 360] [--snapshots]
 //     [--browser-arg "--js-flags=..."] [--label name] [--prepare-only]
-//     [--sampling] [--images]
+//     [--sampling] [--images] [--raw]
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -121,7 +121,6 @@ async function main() {
     browser = await openBrowser({ repo, extraArgs })
     results.browser = browser.version
     results.browserArgs = extraArgs
-    await browser.page.send("Network.enable")
     if (flag("sampling")) {
       await browser.page.send("HeapProfiler.enable")
       await browser.page.send("HeapProfiler.startSampling", { samplingInterval: 32 * 1024 })
@@ -154,14 +153,21 @@ async function main() {
       }
       save()
     }
+    // Network events are only needed to tell when a load has settled. Without
+    // zero buffers DevTools keeps every response body inside the renderer.
+    const settledLoad = async (load) => {
+      await browser.page.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 })
+      await load()
+      await settlePage(browser.page, 90)
+      await browser.page.send("Network.disable")
+    }
     const goto = async (search, dwell) => {
       await browser.evaluate(`(() => { history.pushState({}, '', ${JSON.stringify(`/${search}`)}); dispatchEvent(new PopStateEvent('popstate')) })()`)
       await browser.wait(dwell)
     }
 
     log("navigate")
-    await browser.page.send("Page.navigate", { url: stand.url })
-    await settlePage(browser.page, 90)
+    await settledLoad(() => browser.page.send("Page.navigate", { url: stand.url }))
     await browser.wait(20_000)
     await shoot("01-cold")
     await record("cold")
@@ -242,16 +248,16 @@ async function main() {
     log("idle", idleSeconds, "s")
     await browser.wait(idleSeconds * 1000)
     await record("after-idle")
-    await record("after-idle", { gc: true })
+    await record("after-idle", { gc: true, raw: flag("raw") ? join(out, "memory-after-idle.json") : null })
     await sampled("after-idle")
     await heap("after-idle")
     await shoot("99-idle")
 
     // Reload gives the floor this same data set starts from after a long day.
-    await browser.page.send("Page.reload")
-    await settlePage(browser.page, 90)
+    await settledLoad(() => browser.page.send("Page.reload"))
     await browser.wait(20_000)
     await record("after-reload")
+    await record("after-reload", { gc: true })
     await heap("after-reload")
   } finally {
     save()

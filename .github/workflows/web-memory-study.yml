@@ -23,12 +23,12 @@ jobs:
           - { name: user-again, build: build:web, scale: user, args: '', browser: '' }
           - { name: small, build: build:web, scale: small, args: '', browser: '' }
           - { name: user-desktop-flags, build: build:web, scale: user, args: '', browser: '--js-flags=--max-semi-space-size=4 --heap-growing-percent=50' }
-          - { name: user-attribution, build: build:web, scale: user, args: '--snapshots --sampling', browser: '' }
+          - { name: user-attribution, build: build:web, scale: user, args: '--snapshots --sampling --raw', browser: '' }
           - { name: user-images, build: build:web, scale: user, args: '--images', browser: '' }
-          - { name: user-diag, build: build:web:diag, scale: user, args: '--snapshots --sampling', browser: '' }
+          - { name: user-diag, build: build:web:diag, scale: user, args: '--snapshots --sampling --raw', browser: '', dist: tmp/web-dist-diag }
           # Ablation: identical model and agent catalogs shared between directories.
           - { name: user-shared, build: build:web, scale: user, args: '', browser: '', patch: shared-catalogs }
-          - { name: user-shared-attribution, build: build:web, scale: user, args: '--snapshots --sampling', browser: '', patch: shared-catalogs }
+          - { name: user-shared-attribution, build: build:web, scale: user, args: '--snapshots --sampling --raw', browser: '', patch: shared-catalogs }
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
@@ -51,10 +51,11 @@ jobs:
       - name: Measure
         env:
           BROWSER_ARGS: ${{ matrix.browser }}
+          DIST: ${{ matrix.dist || 'packages/web/dist' }}
         run: |
           # BROWSER_ARGS stays one argument although it holds spaces.
           xvfb-run -a --server-args="-screen 0 1920x1200x24" node study/run.mjs \
-            --repo "$PWD" --dist "$PWD/packages/web/dist" --opencode "$(command -v opencode)" \
+            --repo "$PWD" --dist "$PWD/$DIST" --opencode "$(command -v opencode)" \
             --out "$RUNNER_TEMP/out" --scale ${{ matrix.scale }} --label ${{ matrix.name }} \
             --cycles 2 --idle-seconds 360 ${{ matrix.args }} ${BROWSER_ARGS:+--browser-arg "$BROWSER_ARGS"}
       - name: Collect
