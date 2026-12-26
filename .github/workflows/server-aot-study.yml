@@ -21,13 +21,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [node-cli, node-flags, bun-jit, bun-aot]
+        # The built server as installed, started with Bun instead of Node. The
+        # other start methods are in run 51979565275.
+        variant: [bun-built]
         scale: [small]
         rep: [1, 2]
         include:
-          - { variant: node-cli, scale: user, rep: 1 }
-          - { variant: bun-jit, scale: user, rep: 1 }
-          - { variant: bun-aot, scale: user, rep: 1 }
+          - { variant: bun-built, scale: user, rep: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -48,6 +48,7 @@ jobs:
           case "$VARIANT" in
             node-cli) ;;
             node-flags) cmd='["node","--max-semi-space-size=2","--optimize-for-size","@/study/server-entry-built.mjs"]' ;;
+            bun-built) cmd='["bun","@/packages/web/build/bin/cli.js","serve","--foreground"]' ;;
             bun-jit) cmd='["bun","@/study/server-entry.ts"]' ;;
             bun-aot)
               cmd='["env","STUDY_WEB_ROOT=@/packages/web","@/study-out/server"]'
@@ -80,56 +81,3 @@ jobs:
           name: server-${{ matrix.variant }}-${{ matrix.scale }}-${{ matrix.rep }}
           path: upload
 
-  tsn:
-    name: tsn
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      TSN_NO_TELEMETRY: '1'
-      DO_NOT_TRACK: '1'
-      TSN: v0.7.0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.5.0'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-      - run: bun install --frozen-lockfile
-      - run: bun run build:web
-      - name: Get tsn and check its checksum
-        run: |
-          mkdir -p "$RUNNER_TEMP/tsn" && cd "$RUNNER_TEMP/tsn"
-          curl -fsSLO "https://github.com/typenoon/tsn/releases/download/$TSN/tsn-linux-x86_64.tar.gz"
-          curl -fsSLO "https://github.com/typenoon/tsn/releases/download/$TSN/SHA256SUMS.txt"
-          sha256sum -c --ignore-missing SHA256SUMS.txt
-          tar xzf tsn-linux-x86_64.tar.gz
-      - name: Check and build the server with tsn
-        run: |
-          set +e
-          tsn=$(find "$RUNNER_TEMP/tsn" -maxdepth 3 -type f -name tsn -perm -u+x | head -1)
-          "$tsn" --version
-          mkdir -p upload study-out
-          timeout 1200 "$tsn" check study/tsconfig.tsn.json > upload/tsn-check.txt 2>&1; echo "check exit $?"
-          tail -40 upload/tsn-check.txt
-          grep -oE "TSN?[0-9]{4,6}" upload/tsn-check.txt | sort | uniq -c | sort -rn | head -30
-          timeout 2400 /usr/bin/time -v "$tsn" build study/tsconfig.tsn.json -o study-out/server-tsn > upload/tsn-build.txt 2>&1; echo "build exit $?"
-          tail -100 upload/tsn-build.txt
-          ls -l study-out/
-          exit 0
-      - name: Start the tsn build, if there is one
-        run: |
-          set +e
-          [ -x study-out/server-tsn ] || { echo "no binary"; exit 0; }
-          mkdir -p "$RUNNER_TEMP/home"
-          HOME="$RUNNER_TEMP/home" STUDY_WEB_ROOT="$PWD/packages/web" timeout 30 study-out/server-tsn --port 4899 > upload/tsn-run.log 2>&1 &
-          sleep 15
-          curl -sS -m 5 http://127.0.0.1:4899/health | head -c 400; echo
-          ps -o rss= -p "$(pgrep -f 'server-ts[n] --port')"
-          tail -40 upload/tsn-run.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: server-tsn
-          path: upload
