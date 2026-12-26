@@ -20,11 +20,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: turn-300, scale: small, steps: 300, args: '' }
           - { name: turn-600, scale: small, steps: 600, args: '' }
           - { name: turn-1200, scale: small, steps: 1200, args: '' }
-          - { name: turn-300-user-scale, scale: user, steps: 300, args: '' }
-          - { name: turn-600-attribution, scale: small, steps: 600, args: '--snapshots --sampling --raw' }
+          - { name: turn-2400, scale: small, steps: 2400, args: '' }
+          - { name: turn-600-edge, scale: small, steps: 600, args: '--chrome /usr/bin/microsoft-edge' }
+          - { name: turn-600-user-scale, scale: user, steps: 600, args: '' }
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:

@@ -140,19 +140,22 @@ async function giantTurn({ plan, stand, browser, goto, record, heap, sampled, sh
   await goto(`?session=${made.sessionId}`, 5000)
   await record("giant-empty", { gc: true })
   const started = Date.now()
-  let finished = null
-  const turn = stand.session(["send", "--session", made.sessionId, "--dir", dir, "--prompt", "work through the whole list", "--model", `giant/${giantModel}`, "--wait", "--timeout", "2400"], 2_460_000)
-    .then(() => "idle", (error) => String(error).slice(0, 400))
-  turn.then((value) => { finished = value })
-  for (let n = 1; !finished && n < 240; n += 1) {
+  // The command-line client stops waiting after about five minutes, so the end of
+  // the turn is read from the model provider's log instead.
+  stand.session(["send", "--session", made.sessionId, "--dir", dir, "--prompt", "work through the whole list", "--model", `giant/${giantModel}`, "--wait", "--timeout", "2400"], 2_460_000)
+    .catch((error) => log("send stopped waiting", String(error).replace(/\s+/g, " ").slice(0, 200)))
+  const ended = () => existsSync(join(out, "giant-tools.log")) && readFileSync(join(out, "giant-tools.log"), "utf8").includes("turn finished")
+  let finished = false
+  for (let n = 1; !finished && n < 360; n += 1) {
     await browser.wait(10_000)
     const stats = await pageStats(browser)
     const seconds = Math.round((Date.now() - started) / 1000)
     results.samples.push({ seconds, heapUsed: stats.jsHeapUsedMB, heapTotal: stats.jsHeapTotalMB, nodes: stats.nodes, elements: stats.elementsInDocument, listeners: stats.listeners })
     if (n % 6 === 0) await record(`giant-live-${seconds}s`)
     if (n % 30 === 0) await shoot(`giant-live-${seconds}s`)
+    finished = ended()
   }
-  results.giant = { seconds: Math.round((Date.now() - started) / 1000), outcome: finished }
+  results.giant = { seconds: Math.round((Date.now() - started) / 1000), outcome: finished ? "final answer sent" : "gave up after an hour" }
   log("giant turn", results.giant.seconds, "s", finished)
   await browser.wait(60_000)
   await shoot("giant-done")
@@ -176,25 +179,25 @@ async function giantTurn({ plan, stand, browser, goto, record, heap, sampled, sh
     return Boolean(button)
   })()`)
   await browser.wait(5_000)
-  const scrolled = await browser.evaluate(`(async () => {
-    const el = [...document.querySelectorAll('[data-transcript]')].find((e) => e.clientHeight > 0)
-    if (!el) return null
-    const pause = () => new Promise((r) => setTimeout(r, 60))
-    const started = Date.now()
-    let steps = 0
-    let peakElements = 0
-    const step = async (by) => {
-      el.scrollTop += by
-      steps += 1
-      await pause()
-      peakElements = Math.max(peakElements, document.getElementsByTagName('*').length)
+  // Real wheel input: setting scrollTop from a script leaves the list pinned to the end.
+  const shownList = `[...document.querySelectorAll('[data-transcript]')].find((e) => e.clientHeight > 0)`
+  const box = await browser.evaluate(`(() => { const r = ${shownList}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
+  const position = () => browser.evaluate(`(() => { const el = ${shownList}; return { top: el.scrollTop, view: el.clientHeight, height: el.scrollHeight, elements: document.getElementsByTagName('*').length } })()`)
+  const scrolled = { steps: 0, peakElements: 0, scrollHeight: 0, reachedTop: false, seconds: 0 }
+  const scrollStarted = Date.now()
+  for (const direction of [-1, 1, -1, 1]) {
+    while (Date.now() - scrollStarted < 240000) {
+      await browser.page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: box.x, y: box.y, deltaX: 0, deltaY: direction * 600 })
+      await browser.wait(60)
+      const at = await position()
+      scrolled.steps += 1
+      scrolled.peakElements = Math.max(scrolled.peakElements, at.elements)
+      scrolled.scrollHeight = at.height
+      if (at.top <= 0) scrolled.reachedTop = true
+      if (direction < 0 ? at.top <= 0 : at.top + at.view >= at.height - 2) break
     }
-    for (let pass = 0; pass < 2; pass += 1) {
-      while (el.scrollTop > 0 && Date.now() - started < 240000) await step(-600)
-      while (el.scrollTop + el.clientHeight < el.scrollHeight - 2 && Date.now() - started < 240000) await step(600)
-    }
-    return { steps, peakElements, scrollHeight: el.scrollHeight, seconds: Math.round((Date.now() - started) / 1000) }
-  })()`)
+  }
+  scrolled.seconds = Math.round((Date.now() - scrollStarted) / 1000)
   results.giant.expanded = { opened, ...scrolled }
   log("expanded", JSON.stringify(results.giant.expanded))
   await record("giant-expanded")
@@ -220,7 +223,7 @@ async function main() {
     results.serverCommand = serverCommand
     results.readyMs = stand.readyMs
     log("server ready in", stand.readyMs, "ms")
-    browser = await openBrowser({ repo, extraArgs })
+    browser = await openBrowser({ repo, extraArgs, chrome: arg("chrome") })
     results.browser = browser.version
     results.browserArgs = extraArgs
     if (flag("sampling")) {

@@ -111,6 +111,8 @@ createServer(async (request, response) => {
     response.write(frame(body.model, {}, "tool_calls"))
   } else {
     response.write(frame(body.model, {}, "stop"))
+    // The runner waits for this line: the command-line client gives up on long turns.
+    if (tools.length > 0 && logFile) appendFileSync(logFile, "turn finished\n")
   }
   response.end("data: [DONE]\n\n")
 }).listen(port, "127.0.0.1")
