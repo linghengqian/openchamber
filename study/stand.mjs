@@ -36,7 +36,38 @@ const descendants = (root) => {
   return out
 }
 
-export async function startStand({ repo, cli, dist, root, port, fixturePort, opencode, projects = null, extraProviders = {}, extraEnv = {} }) {
+// Memory and CPU of one process, from /proc.
+export function processMemory(pid) {
+  try {
+    const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, "utf8")
+    const kb = (key) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, "m").exec(rollup)?.[1] ?? 0)
+    const status = readFileSync(`/proc/${pid}/status`, "utf8")
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    const mb = (value) => Math.round(value / 102.4) / 10
+    return {
+      pid,
+      cmd: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim().slice(0, 120),
+      rssMB: mb(kb("Rss")),
+      pssMB: mb(kb("Pss")),
+      privateMB: mb(kb("Private_Clean") + kb("Private_Dirty")),
+      swapMB: mb(kb("Swap")),
+      peakRssMB: mb(Number(/^VmHWM:\s+(\d+) kB/m.exec(status)?.[1] ?? 0)),
+      threads: Number(/^Threads:\s+(\d+)/m.exec(status)?.[1] ?? 0),
+      cpuSeconds: (Number(fields[11]) + Number(fields[12])) / 100,
+    }
+  } catch {
+    return null
+  }
+}
+
+// The server's own process and everything it started.
+const treeMemory = (pid) => {
+  const [own, ...rest] = descendants(pid)
+  return { server: processMemory(own), children: rest.map(processMemory).filter(Boolean).sort((a, b) => b.pssMB - a.pssMB).slice(0, 8) }
+}
+
+export async function startStand({ repo, cli, dist, root, port, fixturePort, opencode, projects = null, extraProviders = {}, extraEnv = {}, extraServers = [], serverCommand = null }) {
   for (const p of [port, fixturePort]) if (await portBusy(p)) throw new Error(`port ${p} is in use`)
   const fixtureModule = await import(pathToFileURL(join(repo, "scripts/perf/fixture-provider.mjs")).href)
   const home = join(root, "home")
@@ -109,7 +140,14 @@ export async function startStand({ repo, cli, dist, root, port, fixturePort, ope
   const fixture = spawn(process.execPath, [join(repo, "scripts/perf/fixture-provider.mjs"), String(fixturePort)], {
     stdio: ["ignore", openSync(join(root, "fixture.log"), "a"), openSync(join(root, "fixture.log"), "a")],
   })
-  const server = spawn(process.execPath, [...preload, cliPath, "serve", "--port", String(port), "--foreground"], {
+  const helpers = extraServers.map(([script, ...args]) => spawn(process.execPath, [script, ...args.map(String)], {
+    stdio: ["ignore", openSync(join(root, "fixture.log"), "a"), openSync(join(root, "fixture.log"), "a")],
+  }))
+  const [command, ...commandArgs] = serverCommand
+    ? [...serverCommand, "--port", String(port)]
+    : [process.execPath, ...preload, cliPath, "serve", "--port", String(port), "--foreground"]
+  const spawnedAt = Date.now()
+  const server = spawn(command, commandArgs, {
     cwd: project,
     env,
     detached: true,
@@ -123,8 +161,9 @@ export async function startStand({ repo, cli, dist, root, port, fixturePort, ope
       if (child.exitCode !== null) continue
       try { process.kill(child === server ? -child.pid : child.pid, "SIGTERM") } catch {}
     }
+    for (const helper of helpers) helper.kill("SIGTERM")
     await wait(5000)
-    for (const pid of [...tree, fixture.pid]) {
+    for (const pid of [...tree, fixture.pid, ...helpers.map((h) => h.pid)]) {
       try { process.kill(pid, "SIGKILL") } catch {}
     }
   }
@@ -136,9 +175,12 @@ export async function startStand({ repo, cli, dist, root, port, fixturePort, ope
     if (server.exitCode !== null) { await stop(); throw new Error(`server exited ${server.exitCode}; see ${root}/server.log`) }
     const ok = await fetch(`${url}/api/session?limit=1&directory=${encodeURIComponent(project)}`).then((r) => { last = `HTTP ${r.status}`; return r.ok }, () => false)
     if (ok) break
+    if (Date.now() - spawnedAt < 20_000) { await wait(100); continue }
     if (Date.now() > deadline) { await stop(); throw new Error(`server did not become ready (${last}); see ${root}/server.log`) }
     await wait(1000)
   }
+
+  const readyMs = Date.now() - spawnedAt
 
   const session = (args, timeoutMs = 180_000) => new Promise((done, fail) => {
     const dirArgs = args.includes("--dir") ? [] : ["--dir", project]
@@ -155,5 +197,5 @@ export async function startStand({ repo, cli, dist, root, port, fixturePort, ope
     })
   })
 
-  return { url, project, env, session, stop, root }
+  return { url, project, env, session, stop, root, serverPid: server.pid, readyMs, serverMemory: () => treeMemory(server.pid) }
 }
