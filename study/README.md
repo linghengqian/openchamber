@@ -25,7 +25,8 @@ those runs are inflated by the profiler).
 
 `--server-cmd` starts the web server some other way than `openchamber serve`.
 `.github/workflows/server-aot-study.yml` runs the same session with Node, Node
-with memory flags, Bun and a `bun compile` build.
+with memory flags, Bun (the built server, and from source) and a `bun compile`
+build.
 
 - `server-entry.ts` is the entry for Bun and `bun compile`; `assets.txt` lists
   the files the server reads by path. A compiled executable is told where the
